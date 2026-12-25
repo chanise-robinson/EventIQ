@@ -54,7 +54,7 @@ vi.mock("@/integrations/supabase/client", () => {
       };
     }
     if (table === "attendee_profiles") {
-      return { data: [{ id: "other-1", full_name: "Riley Other", avatar_url: null }], error: null, count: 0 };
+      return { data: [{ id: "other-1", full_name: "Riley Other", avatar_url: null, title: "Founder", company: "Other Studio" }], error: null, count: 0 };
     }
     if (table === "events") return { data: [{ id: "evt-1", name: "Test Event" }], error: null, count: 0 };
     if (table === "connection_notes") return { data: mocks.connectionNotes, error: null, count: 0 };
@@ -107,6 +107,44 @@ beforeEach(() => {
   mocks.connectionNotes = [];
 });
 afterEach(cleanup);
+
+describe("Connections table — navigation and private notes", () => {
+  it("shows existing members with event and status in an accessible table", async () => {
+    await openConnectionsTab();
+    const table = screen.getByRole("table", { name: "My connections and private relationship notes" });
+    expect(within(table).getByRole("columnheader", { name: "Person" })).toBeInTheDocument();
+    expect(within(table).getByText("Founder · Other Studio")).toBeInTheDocument();
+    expect(within(table).getByText("Test Event")).toBeInTheDocument();
+    expect(within(table).getByText("Connected")).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Message" })).toBeInTheDocument();
+  });
+
+  it("searches by company or event and clears an empty result without changing any records", async () => {
+    await openConnectionsTab();
+    const search = screen.getByRole("textbox", { name: "Search connections" });
+    fireEvent.change(search, { target: { value: "other studio" } });
+    expect(screen.getByText("Riley Other")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "test event" } });
+    expect(screen.getByText("Riley Other")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "not a match" } });
+    expect(screen.queryByText("Riley Other")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Riley Other")).toBeInTheDocument();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
+  it("saves a private note using the original match and account identifiers", async () => {
+    await openConnectionsTab();
+    fireEvent.click(screen.getByRole("button", { name: "Add a private note" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Private note for Riley Other" }), { target: { value: "Send the promised intro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocks.upsert).toHaveBeenCalledWith(
+      "connection_notes",
+      expect.objectContaining({ match_id: "match-1", user_id: "current-user", note: "Send the promised intro" }),
+      expect.objectContaining({ onConflict: "match_id,user_id" }),
+    ));
+  });
+});
 
 describe("Connections tab — archive / unarchive", () => {
   it("shows an active connection under the Active filter and not under Archived", async () => {

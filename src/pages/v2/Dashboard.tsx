@@ -18,7 +18,7 @@ import OffripChip from "@/components/offrip/Chip";
 import EditProfileScreen from "@/components/profile/EditProfileScreen";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { CheckCircle } from "lucide-react";
+import { CheckCircle, Search } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1112,6 +1112,9 @@ interface ConnectionRow {
   otherName: string;
   otherAvatarUrl: string | null;
   otherInitials: string;
+  otherTitle: string | null;
+  otherCompany: string | null;
+  lastActivity: number;
   eventId: string | null;
   eventName: string;
   status: string;
@@ -1142,6 +1145,9 @@ function ConnectionsTab({
   const [notesByMatch, setNotesByMatch] = useState<Record<string, string>>({});
   const [savingNotes, setSavingNotes] = useState<string | null>(null);
   const [connectionFilter, setConnectionFilter] = useState<"active" | "archived">("active");
+  const [connectionSearch, setConnectionSearch] = useState("");
+  const [connectionStatusFilter, setConnectionStatusFilter] = useState("");
+  const [connectionSort, setConnectionSort] = useState<"recent" | "name" | "event">("recent");
   const [archivingMatchId, setArchivingMatchId] = useState<string | null>(null);
 
   const loadConnections = useCallback(async () => {
@@ -1177,7 +1183,7 @@ function ConnectionsTab({
     const eventIds = Array.from(new Set(summary.people.map((person) => person.eventId).filter((id): id is string => Boolean(id))));
 
     const [{ data: profiles }, { data: events }, { data: notes }] = await Promise.all([
-      otherIds.length ? supabase.from("attendee_profiles").select("id,full_name,avatar_url").in("id", otherIds) : Promise.resolve({ data: [] }),
+      otherIds.length ? supabase.from("attendee_profiles").select("id,full_name,avatar_url,title,company").in("id", otherIds) : Promise.resolve({ data: [] }),
       eventIds.length ? supabase.from("events").select("id,name").in("id", eventIds) : Promise.resolve({ data: [] }),
       supabase.from("connection_notes").select("match_id,note,archived").eq("user_id", userId),
     ]);
@@ -1187,6 +1193,20 @@ function ConnectionsTab({
     const archivedMatchIds = new Set(
       (notes ?? []).filter((n) => n.archived).map((n) => n.match_id),
     );
+
+    // Preserve the existing relationship IDs and derive display ordering without writes.
+    const activityByPerson = new Map<string, number>();
+    const trackActivity = (personId: string | null, time: string | null) => {
+      if (!personId || !time) return;
+      const timestamp = Date.parse(time);
+      if (Number.isFinite(timestamp)) activityByPerson.set(personId, Math.max(activityByPerson.get(personId) ?? 0, timestamp));
+    };
+    for (const message of messages ?? []) trackActivity(message.sender_id === userId ? message.recipient_id : message.sender_id, message.created_at);
+    for (const meeting of meetingRows) {
+      const personId = meeting.requester_id === userId ? meeting.recipient_id : meeting.requester_id;
+      trackActivity(personId, meeting.requested_at);
+      trackActivity(personId, meeting.completed_at);
+    }
 
     const rows: ConnectionRow[] = summary.people.map((person) => {
       const profile = profileMap.get(person.personId);
@@ -1198,6 +1218,9 @@ function ConnectionsTab({
         otherName: name,
         otherAvatarUrl: profile?.avatar_url ?? null,
         otherInitials: profileInitials(name),
+        otherTitle: profile?.title ?? null,
+        otherCompany: profile?.company ?? null,
+        lastActivity: activityByPerson.get(person.personId) ?? 0,
         eventId: person.eventId,
         eventName: eventMap.get(person.eventId ?? "") ?? "OFFRIP connection",
         status: person.status,
@@ -1300,181 +1323,179 @@ function ConnectionsTab({
     );
   }
 
+  const archivedRows = connections.filter((row) => row.isArchived);
+  const activeRows = connections.filter((row) => !row.isArchived);
+  const scopedRows = connectionFilter === "archived" ? archivedRows : activeRows;
+  const statusOptions = [...new Set(scopedRows.map((row) => row.status))].sort();
+  const search = connectionSearch.trim().toLocaleLowerCase();
+  const visibleConnections = scopedRows.filter((row) => {
+    const searchable = [row.otherName, row.otherTitle, row.otherCompany, row.eventName, row.status].filter(Boolean).join(" ").toLocaleLowerCase();
+    return (!search || searchable.includes(search)) && (!connectionStatusFilter || row.status === connectionStatusFilter);
+  });
+  if (connectionSort === "recent") visibleConnections.sort((a, b) => b.lastActivity - a.lastActivity || a.otherName.localeCompare(b.otherName));
+  if (connectionSort === "name") visibleConnections.sort((a, b) => a.otherName.localeCompare(b.otherName));
+  if (connectionSort === "event") visibleConnections.sort((a, b) => a.eventName.localeCompare(b.eventName) || a.otherName.localeCompare(b.otherName));
+
   return (
-    <div>
-      <div className="mb-8">
-        <h1 className="font-display text-4xl tracking-tight">Your connections</h1>
-        <p className="mt-1 text-sm text-black/40 normal-case font-offrip-body">The connections you've made and the ones already in motion.</p>
+    <section className="min-w-0">
+      <div className="mb-6">
+        <h1 className="font-display text-4xl tracking-tight">My connections<span className="text-[#FF5338]">.</span></h1>
+        <p className="mt-2 text-sm text-black/60 normal-case font-offrip-body">Remember who you met, keep track of what matters, and make the next move.</p>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-8">
-        {[[peopleMetCount, "Matches You Met"], [inMotionCount, "In Motion"], [conversationCount, "Conversations"]].map(([value, label]) => (
-          <div key={String(label)} className="border border-black/10 p-4 sm:p-5">
+      <div className="grid grid-cols-3 gap-2 mb-6 sm:gap-3">
+        {[[peopleMetCount, "People met"], [inMotionCount, "In motion"], [conversationCount, "Conversations"]].map(([value, label], index) => (
+          <div key={String(label)} className={`border border-black/10 p-3 sm:p-4 ${index === 1 ? "bg-[#DCE86A]" : "bg-white"}`}>
             <div className="font-display text-3xl sm:text-4xl">{value}</div>
-            <div className="text-[10px] tracking-widest font-display text-black/40 mt-1">{label}</div>
+            <div className="text-[10px] tracking-wide font-display text-black/70 mt-1">{label}</div>
           </div>
         ))}
       </div>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="font-display text-lg">
-          {connectionFilter === "archived" ? "Archived connections" : "Connections in motion"}
+      <div className="border border-black/15 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/10 px-3 py-3 sm:px-4">
+          <div className="flex items-center gap-1" role="group" aria-label="Connection filter">
+            {(["active", "archived"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => { setConnectionFilter(value); setConnectionStatusFilter(""); }}
+                aria-pressed={connectionFilter === value}
+                className={`px-3 py-2 text-xs font-semibold capitalize transition-colors ${connectionFilter === value ? "bg-black text-white" : "text-black/60 hover:bg-black/5"}`}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs font-offrip-body text-black/60 normal-case" aria-live="polite">
+            {loadingConnections ? "Loading…" : `${visibleConnections.length} of ${scopedRows.length} connections`}
+          </span>
         </div>
-        <div className="flex border border-black/10" role="group" aria-label="Connection filter">
-          {(["active", "archived"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => setConnectionFilter(value)}
-              aria-pressed={connectionFilter === value}
-              className={`px-3 py-1.5 text-[10px] tracking-widest font-display capitalize transition-colors ${
-                connectionFilter === value ? "bg-black text-white" : "text-black/40 hover:text-black"
-              }`}
-            >
-              {value}
-            </button>
-          ))}
+        <div className="grid gap-2 border-b border-black/10 px-3 py-3 sm:grid-cols-[minmax(180px,1fr)_auto_auto] sm:px-4">
+          <div className="relative">
+            <Search aria-hidden="true" className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black/45" />
+            <Input aria-label="Search connections" placeholder="Search people, companies, events…" value={connectionSearch}
+              onChange={(e) => setConnectionSearch(e.target.value)}
+              className="h-10 rounded-none border-black/15 pl-9 font-offrip-body text-sm normal-case" />
+          </div>
+          <select aria-label="Filter by relationship status" value={connectionStatusFilter}
+            onChange={(e) => setConnectionStatusFilter(e.target.value)}
+            className="h-10 min-w-0 border border-black/15 bg-white px-3 text-sm font-offrip-body normal-case">
+            <option value="">All statuses</option>
+            {statusOptions.map((status) => <option key={status} value={status}>{status}</option>)}
+          </select>
+          <select aria-label="Sort connections" value={connectionSort}
+            onChange={(e) => setConnectionSort(e.target.value as typeof connectionSort)}
+            className="h-10 min-w-0 border border-black/15 bg-white px-3 text-sm font-offrip-body normal-case">
+            <option value="recent">Recent activity</option>
+            <option value="name">Name A–Z</option>
+            <option value="event">Event A–Z</option>
+          </select>
         </div>
-      </div>
-      {(() => {
-        const visibleConnections = connections.filter((connection) =>
-          connectionFilter === "archived" ? connection.isArchived : !connection.isArchived,
-        );
-        return loadingConnections ? (
-        <p className="text-sm text-black/40 normal-case font-offrip-body">Loading connections…</p>
-      ) : visibleConnections.length === 0 ? (
-        <div className="border border-black/10 p-8 text-center text-sm text-black/40 normal-case font-offrip-body">
-          {connectionFilter === "archived"
-            ? "No archived connections. Archive one to tuck it away here."
-            : "Your accepted connections and conversations will appear here."}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {visibleConnections.map((connection) => (
-            <div key={connection.id} className="border border-black/10 p-4 hover:border-black transition-colors">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                <button
-                  type="button"
-                  onClick={() => connection.matchId && onViewFullProfile(connection.matchId)}
-                  disabled={!connection.matchId}
-                  className="flex min-w-0 items-center gap-3 text-left sm:flex-1"
-                >
-                  <Avatar className="h-11 w-11 border-2 border-black shrink-0">
-                    {connection.otherAvatarUrl && <AvatarImage src={connection.otherAvatarUrl} alt={connection.otherName} />}
-                    <AvatarFallback className="font-display text-xs" style={{ backgroundColor: connection.statusColor }}>
-                      {connection.otherInitials}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="min-w-0 flex-1">
-                    <div className="font-display text-sm truncate">{connection.otherName}</div>
-                    <div className="text-xs text-black/40 normal-case font-offrip-body truncate">{connection.eventName}</div>
-                  </div>
-                </button>
-                <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
-                  <span
-                    className="text-[10px] tracking-widest font-display text-right"
-                    style={{ color: connection.statusColor === "#DCE86A" ? "#000" : connection.statusColor }}
-                  >
-                    {connection.status}
-                  </span>
-                  {connection.matchId && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setOpenThread({
-                        matchId: connection.matchId!,
-                        eventId: connection.eventId,
-                        eventName: connection.eventName,
-                        other: { id: connection.id, full_name: connection.otherName, avatar_url: connection.otherAvatarUrl },
-                      })}
-                    >
-                      Message
-                    </Button>
-                  )}
-                  {connection.matchId && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={archivingMatchId !== null}
-                      onClick={() => toggleArchive(connection.matchId!, !connection.isArchived)}
-                    >
-                      {archivingMatchId === connection.matchId
-                        ? "Saving…"
-                        : connection.isArchived ? "Unarchive" : "Archive"}
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {connection.isPendingOnMe && connection.matchId && (
-                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-black/10 pt-3">
-                  <p className="text-xs text-black/50 normal-case font-offrip-body flex-1 min-w-[160px]">
-                    {connection.otherName} wants to connect.
-                  </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={respondingMatchId !== null}
-                    onClick={() => respondToConnection(connection.matchId!, "declined")}
-                  >
-                    Decline
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={respondingMatchId !== null}
-                    onClick={() => respondToConnection(connection.matchId!, "accepted")}
-                  >
-                    Accept
-                  </Button>
-                </div>
-              )}
-
-              {connection.upcomingMeeting && (
-                <div className="mt-3 border-t border-black/10 pt-3 text-xs normal-case font-offrip-body text-black/60">
-                  Meeting {new Date(connection.upcomingMeeting.scheduledAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
-                  {connection.upcomingMeeting.location ? ` · ${connection.upcomingMeeting.location}` : ""}
-                </div>
-              )}
-
-              {connection.hasCompletedMeeting && (
-                <div className="mt-3 border-t border-black/10 pt-3 text-xs normal-case font-offrip-body text-black/60 flex items-center gap-1">
-                  <CheckCircle className="h-3.5 w-3.5" /> You met
-                </div>
-              )}
-
-              {connection.matchId && (
-                <div className="mt-3 border-t border-black/10 pt-3">
-                  {notesOpenFor === connection.matchId ? (
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-                      <textarea
-                        className="flex-1 ooo-border bg-card px-3 py-2 text-sm normal-case font-sans resize-none"
-                        rows={2}
-                        placeholder="Private note (only you can see this)"
-                        value={notesByMatch[connection.matchId] ?? ""}
-                        onChange={(e) => setNotesByMatch((prev) => ({ ...prev, [connection.matchId!]: e.target.value }))}
-                      />
-                      <div className="flex gap-2 shrink-0">
-                        <Button size="sm" disabled={savingNotes !== null} onClick={() => saveNote(connection.matchId!)}>
-                          {savingNotes === connection.matchId ? "Saving…" : "Save"}
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => setNotesOpenFor(null)}>Close</Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setNotesOpenFor(connection.matchId)}
-                      className="text-xs text-black/40 normal-case font-offrip-body hover:text-black hover:underline"
-                    >
-                      {notesByMatch[connection.matchId]?.trim() ? "Edit private note" : "Add a private note"}
-                    </button>
-                  )}
-                </div>
-              )}
+        {loadingConnections ? (
+          <p className="p-6 text-sm text-black/60 normal-case font-offrip-body">Loading connections…</p>
+        ) : visibleConnections.length === 0 ? (
+          <div className="p-8 text-center text-sm text-black/60 normal-case font-offrip-body">
+            {scopedRows.length > 0 ? (
+              <><p>No connections match your search or filter.</p><button type="button" onClick={() => { setConnectionSearch(""); setConnectionStatusFilter(""); }} className="mt-3 font-semibold text-black underline">Clear filters</button></>
+            ) : connectionFilter === "archived"
+              ? "No archived connections. Archive one to tuck it away here."
+              : "Your accepted connections and conversations will appear here."}
+          </div>
+        ) : (
+          <>
+            <p className="px-3 py-2 text-xs text-black/60 normal-case sm:hidden">Scroll sideways to see all relationship details.</p>
+            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable connections table">
+              <table className="w-full min-w-[960px] border-collapse text-left font-offrip-body text-sm normal-case">
+                <caption className="sr-only">My connections and private relationship notes</caption>
+                <thead className="bg-[#F1F1F1] text-xs text-black/70">
+                  <tr>
+                    <th scope="col" className="sticky left-0 z-10 w-[220px] min-w-[190px] border-b border-r border-black/10 bg-[#F1F1F1] px-3 py-3 font-semibold">Person</th>
+                    <th scope="col" className="border-b border-r border-black/10 px-3 py-3 font-semibold">Where you met</th>
+                    <th scope="col" className="border-b border-r border-black/10 px-3 py-3 font-semibold">Relationship status</th>
+                    <th scope="col" className="border-b border-r border-black/10 px-3 py-3 font-semibold">Private notes</th>
+                    <th scope="col" className="border-b border-black/10 px-3 py-3 font-semibold">Next action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleConnections.map((connection) => (
+                    <tr key={connection.id} className="group border-b border-black/10 last:border-0 hover:bg-[#F8F8F8]">
+                      <th scope="row" className="sticky left-0 z-[1] border-r border-black/10 bg-white px-3 py-3 align-top group-hover:bg-[#F8F8F8]">
+                        <button type="button" disabled={!connection.matchId}
+                          onClick={() => connection.matchId && onViewFullProfile(connection.matchId)}
+                          className="flex w-full min-w-0 items-center gap-2 text-left disabled:cursor-default">
+                          <Avatar className="h-9 w-9 shrink-0 border border-black/15">
+                            {connection.otherAvatarUrl && <AvatarImage src={connection.otherAvatarUrl} alt="" />}
+                            <AvatarFallback className="font-semibold text-xs" style={{ backgroundColor: connection.statusColor }}>{connection.otherInitials}</AvatarFallback>
+                          </Avatar>
+                          <span className="min-w-0">
+                            <span className="block break-words font-semibold text-black">{connection.otherName}</span>
+                            {(connection.otherTitle || connection.otherCompany) && <span className="block break-words text-xs font-normal text-black/60">{[connection.otherTitle, connection.otherCompany].filter(Boolean).join(" · ")}</span>}
+                          </span>
+                        </button>
+                      </th>
+                      <td className="border-r border-black/10 px-3 py-3 align-top text-black/75">{connection.eventName}</td>
+                      <td className="border-r border-black/10 px-3 py-3 align-top">
+                        <span className="inline-block border border-black/10 px-2 py-1 text-xs font-semibold text-black" style={{ backgroundColor: connection.statusColor === "#6B6B6B" ? "#F1F1F1" : connection.statusColor }}>
+                          {connection.status}
+                        </span>
+                        {connection.hasCompletedMeeting && <span className="mt-2 flex items-center gap-1 text-xs text-black/60"><CheckCircle className="h-3.5 w-3.5" /> You met</span>}
+                        {connection.upcomingMeeting && <p className="mt-2 text-xs text-black/65">
+                          Meeting {new Date(connection.upcomingMeeting.scheduledAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                          {connection.upcomingMeeting.location ? ` · ${connection.upcomingMeeting.location}` : ""}
+                        </p>}
+                      </td>
+                      <td className="min-w-[210px] border-r border-black/10 px-3 py-3 align-top">
+                        {connection.matchId ? notesOpenFor === connection.matchId ? (
+                          <div className="space-y-2">
+                            <textarea aria-label={`Private note for ${connection.otherName}`} rows={3}
+                              className="w-full resize-y border border-black/25 bg-white px-2 py-2 text-sm"
+                              placeholder="Private note (only you can see this)" value={notesByMatch[connection.matchId] ?? ""}
+                              onChange={(e) => setNotesByMatch((prev) => ({ ...prev, [connection.matchId!]: e.target.value }))} />
+                            <div className="flex gap-2">
+                              <Button size="sm" disabled={savingNotes !== null} onClick={() => saveNote(connection.matchId!)}>{savingNotes === connection.matchId ? "Saving…" : "Save"}</Button>
+                              <Button size="sm" variant="outline" onClick={() => setNotesOpenFor(null)}>Close</Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            {notesByMatch[connection.matchId]?.trim() && <p className="mb-1 line-clamp-2 break-words text-black/75">{notesByMatch[connection.matchId]}</p>}
+                            <button type="button" onClick={() => setNotesOpenFor(connection.matchId)}
+                              className="text-xs font-semibold text-black/65 underline hover:text-black">
+                              {notesByMatch[connection.matchId]?.trim() ? "Edit private note" : "Add a private note"}
+                            </button>
+                          </>
+                        ) : <span className="text-black/50">—</span>}
+                      </td>
+                      <td className="min-w-[160px] px-3 py-3 align-top">
+                        {connection.matchId && (
+                          <div className="flex flex-wrap gap-2">
+                            {connection.isPendingOnMe && (
+                              <>
+                                <p className="w-full text-xs text-black/60">{connection.otherName} wants to connect.</p>
+                                <Button size="sm" disabled={respondingMatchId !== null} onClick={() => respondToConnection(connection.matchId!, "accepted")}>Accept</Button>
+                                <Button size="sm" variant="outline" disabled={respondingMatchId !== null} onClick={() => respondToConnection(connection.matchId!, "declined")}>Decline</Button>
+                              </>
+                            )}
+                            <Button size="sm" variant="outline" onClick={() => setOpenThread({
+                              matchId: connection.matchId!, eventId: connection.eventId, eventName: connection.eventName,
+                              other: { id: connection.id, full_name: connection.otherName, avatar_url: connection.otherAvatarUrl },
+                            })}>Message</Button>
+                            <Button size="sm" variant="outline" disabled={archivingMatchId !== null}
+                              onClick={() => toggleArchive(connection.matchId!, !connection.isArchived)}>
+                              {archivingMatchId === connection.matchId ? "Saving…" : connection.isArchived ? "Unarchive" : "Archive"}
+                            </Button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ))}
-        </div>
-      );
-      })()}
-    </div>
+          </>
+        )}
+      </div>
+      <p className="mt-3 text-xs text-black/60 font-offrip-body normal-case">Private notes and archive status are only visible to you.</p>
+    </section>
   );
 }
 
